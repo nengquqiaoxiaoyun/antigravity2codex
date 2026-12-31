@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "antigravity2codex": {
+      "command": "python",
+      "args": ["-I", "mcp_server.py"]
+    }
+  }
+}

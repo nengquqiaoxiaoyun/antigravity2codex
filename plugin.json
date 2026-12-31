@@ -1,0 +1,17 @@
+{
+  "name": "antigravity2codex",
+  "displayName": "Antigravity 2 Codex",
+  "version": "0.1.0",
+  "description": "Antigravity plans and reviews; the local Codex CLI executes in an isolated Git worktree. Bundles an MCP server (7 tools) and a workflow skill.",
+  "author": {
+    "name": "sweetpotato",
+    "url": "https://github.com/nengquqiaoxiaoyun"
+  },
+  "homepage": "https://github.com/nengquqiaoxiaoyun/antigravity2codex",
+  "repository": "https://github.com/nengquqiaoxiaoyun/antigravity2codex",
+  "suggestedPrompts": [
+    "Check whether Git and the Codex CLI are ready for delegation",
+    "Have Codex review this repository read-only and list the top risks",
+    "Plan this change, let Codex implement it in a worktree, then review the diff"
+  ]
+}

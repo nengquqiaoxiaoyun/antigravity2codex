@@ -1,0 +1,11 @@
+.env
+.env.*
+*.key
+*.pem
+*.sqlite*
+node_modules/
+__pycache__/
+*.pyc
+.a2c/
+runs/
+*.log
