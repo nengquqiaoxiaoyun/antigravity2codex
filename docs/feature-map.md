@@ -17,5 +17,5 @@ Stable IDs for the user-facing paths. Each row lists how to trigger the feature,
 
 | Date | Environment | Scope | Result |
 | --- | --- | --- | --- |
-| 2026-12-31 | Windows 11, Python 3.7.7, Git 2.47.1, codex-cli 0.167.0-alpha.3.2 | A01–A08 via CLI and MCP (demo repository) | Pass |
+| 2026-12-31 | Windows 11, Python 3.7.7, Git 2.47.1, codex-cli 0.167.0-alpha.3.2 | A01–A08 via CLI, MCP and Desktop-visible `app-server` | Pass |
 | — | macOS / Linux | All | Not yet verified |

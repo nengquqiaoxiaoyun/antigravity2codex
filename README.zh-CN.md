@@ -68,6 +68,7 @@ flowchart LR
 
 ## 功能特点
 
+- **自动显示在 Codex 客户端里**：默认通过 Codex `app-server` 执行，每次派活都会自动出现在 Codex Desktop 会话列表里，无需手动建线程或复制 UUID；需要静默后台运行时传 `--headless`（或设 `A2C_ENGINE=cli`）。
 - **像插件一样安装**：一条命令就能给 Antigravity 装上包含 7 个工具的 MCP 服务和配套的工作流技能。
 - **不碰你的主目录**：每个写任务都在独立的 `git worktree` 里进行。
 - **结构化回执**：通过 `--output-schema` 强制 Codex 返回 `status`、`summary`、`changed_files`、`checks`、`risks`、`questions`。
@@ -235,6 +236,7 @@ Codex 仍然使用你自己的 Codex 账号和额度。合并之前请像对待�
 | --- | --- | --- |
 | 环境变量 `CODEX_BIN` / `--codex` | 先找 `PATH`，Windows 上再找 Codex 桌面版自带的 CLI | Codex 可执行文件 |
 | 环境变量 `A2C_HOME` / `--out-dir` | `~/.a2c`（运行记录在 `~/.a2c/runs`） | 运行记录和临时任务文件的位置 |
+| 环境变量 `A2C_ENGINE` / `--headless` | `desktop`（`app-server`，Codex 客户端可见） | 设为 `cli` 或加 `--headless` 切回静默 `codex exec` |
 | `--model` / `model` | Codex 默认模型 | 指定 Codex 模型 |
 | `--max-rounds` / `max_rounds` | `2` | 包括续修在内的总轮次（1～3） |
 | `--timeout` / `timeout` | `600` | 每次调用 Codex 的超时时间（秒） |

@@ -68,6 +68,7 @@ flowchart LR
 
 ## Features
 
+- **Visible in Codex Desktop automatically.** Runs use Codex `app-server` by default so each task appears in your Codex Desktop thread list without copying thread IDs. Pass `--headless` (or `A2C_ENGINE=cli`) for silent `codex exec` runs.
 - **Installs like a plugin.** One command adds an MCP server with 7 tools and a workflow skill to Antigravity.
 - **Never touches your working tree.** Every write task runs in its own `git worktree`.
 - **Structured results.** Codex answers through `--output-schema` with `status`, `summary`, `changed_files`, `checks`, `risks` and `questions`.
@@ -235,6 +236,7 @@ Codex still uses your Codex account and quota. Review patches before merging, as
 | --- | --- | --- |
 | `CODEX_BIN` env / `--codex` | `PATH`, then the Codex desktop bundle on Windows | Codex executable |
 | `A2C_HOME` env / `--out-dir` | `~/.a2c` (runs in `~/.a2c/runs`) | Where run records and temporary task files go |
+| `A2C_ENGINE` env / `--headless` | `desktop` (`app-server`, visible in Codex Desktop) | Set `cli` or pass `--headless` for silent `codex exec` runs |
 | `--model` / `model` | Codex default | Codex model override |
 | `--max-rounds` / `max_rounds` | `2` | Total rounds including fixes (1–3) |
 | `--timeout` / `timeout` | `600` | Seconds per Codex invocation |

@@ -37,7 +37,7 @@ TOOLS = [
     },
     {
         "name": "codex_ask",
-        "description": "Run a read-only ephemeral Codex check against a Git repository and return structured JSON.",
+        "description": "Run a read-only Codex check against a Git repository (visible in Codex Desktop by default) and return structured JSON.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -45,6 +45,7 @@ TOOLS = [
                 "task": {"type": "string", "description": "Clear instruction text or path to a UTF-8 task file."},
                 "model": {"type": "string", "description": "Optional Codex model override."},
                 "timeout": {"type": "integer", "minimum": 30, "maximum": 1800},
+                "headless": {"type": "boolean", "description": "Set true to use silent codex exec instead of a Desktop-visible thread."},
             },
             "required": ["repo", "task"],
             "additionalProperties": False,
@@ -52,7 +53,7 @@ TOOLS = [
     },
     {
         "name": "codex_run",
-        "description": "Run Codex in a new isolated Git worktree and branch (never modifies the main working tree). Returns run_id, branch, worktree, diff summary, and structured JSON.",
+        "description": "Run Codex in a new isolated Git worktree and branch (visible in Codex Desktop by default; never modifies the main working tree). Returns run_id, branch, worktree, diff summary, and structured JSON.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -61,6 +62,7 @@ TOOLS = [
                 "max_rounds": {"type": "integer", "enum": [1, 2, 3], "description": "Max execution rounds including follow-up fixes (default 2)."},
                 "model": {"type": "string", "description": "Optional Codex model override."},
                 "timeout": {"type": "integer", "minimum": 30, "maximum": 1800},
+                "headless": {"type": "boolean", "description": "Set true to use silent codex exec instead of a Desktop-visible thread."},
             },
             "required": ["repo", "task"],
             "additionalProperties": False,
@@ -159,6 +161,8 @@ def call_tool(name, arguments):
             cmd.extend(["--max-rounds", str(int(args["max_rounds"]))])
         if args.get("model"):
             cmd.extend(["--model", str(args["model"])])
+        if args.get("headless") is True:
+            cmd.append("--headless")
         return run_a2c(cmd, timeout=timeout + 60)
     if name == "codex_fix":
         run_id = str(args.get("run_id", "")).strip()
@@ -168,6 +172,8 @@ def call_tool(name, arguments):
         cmd = ["fix", run_id, task_arg(task), "--timeout", str(timeout)]
         if args.get("model"):
             cmd.extend(["--model", str(args["model"])])
+        if args.get("headless") is True:
+            cmd.append("--headless")
         return run_a2c(cmd, timeout=timeout + 60)
     if name == "codex_status":
         cmd = ["status"]
@@ -211,7 +217,7 @@ def handle(msg):
             "result": {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "antigravity2codex", "version": "0.1.0"},
+                "serverInfo": {"name": "antigravity2codex", "version": "0.2.0"},
             },
         })
         return

@@ -4,10 +4,12 @@ import datetime
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -49,7 +51,7 @@ GUARD_PROMPT = (
     "Execution rules: stay strictly inside the current working directory. "
     "Never run git push, never touch files outside this worktree, "
     "never install executables or delete external directories, "
-    "and report exact check results using the JSON schema.\n\n"
+    "and report exact check results using the JSON schema."
 )
 
 
@@ -99,9 +101,12 @@ def repo_state(root):
 
 def read_task(target):
     path = Path(target)
-    if path.is_file():
-        text = path.read_text(encoding="utf-8-sig").strip()
-    else:
+    try:
+        if len(str(target)) < 260 and path.is_file():
+            text = path.read_text(encoding="utf-8-sig").strip()
+        else:
+            text = str(target).strip()
+    except (OSError, ValueError):
         text = str(target).strip()
     if not text:
         raise SystemExit("task is empty")
@@ -145,9 +150,9 @@ def extract_thread_id(events_path):
     return None
 
 
-def classify_error(stderr_bytes):
+def classify_error(raw_bytes):
     # 避免落盘原始 stderr，防止回显任务正文或凭据
-    low = (stderr_bytes or b"").lower()
+    low = (raw_bytes or b"").lower()
     if b"unexpected argument" in low or b"unknown feature" in low:
         return "unsupported Codex CLI flags"
     if b"401" in low or b"unauthorized" in low:
@@ -171,7 +176,7 @@ def capture_changes(target, base_head, run_dir, round_num):
                 diff_stat=git(target, "diff", "--cached", "--stat", base_head))
 
 
-def invoke_codex(command, cwd, prompt_text, events_path, timeout):
+def invoke_codex_cli(command, cwd, prompt_text, events_path, timeout):
     start = time.time()
     with events_path.open("w", encoding="utf8") as out:
         run = subprocess.run(
@@ -180,6 +185,147 @@ def invoke_codex(command, cwd, prompt_text, events_path, timeout):
             creationflags=FLAGS,
         )
     return run.returncode, round(time.time() - start, 2), run.stderr
+
+
+def invoke_appserver(exe, cwd, sandbox, prompt_text, result_path, events_path, timeout,
+                     model=None, thread_id=None):
+    # 使用 app-server 创建或续跑 Codex Desktop 可见线程，并强制 JSON Schema 回执
+    start = time.time()
+    proc = subprocess.Popen(
+        [exe, "app-server", "--listen", "stdio://"],
+        cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, creationflags=FLAGS,
+    )
+    msg_queue = queue.Queue()
+
+    def reader():
+        try:
+            with events_path.open("w", encoding="utf8") as log:
+                for raw in proc.stdout:
+                    text = raw.decode("utf8", errors="replace")
+                    log.write(text)
+                    log.flush()
+                    stripped = text.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        msg_queue.put(json.loads(stripped))
+                    except ValueError:
+                        continue
+        finally:
+            msg_queue.put(None)
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+
+    def send(payload):
+        proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf8"))
+        proc.stdin.flush()
+
+    deadline = start + timeout
+    active_tid = thread_id
+    deltas = []
+    final_text = None
+    error_msg = None
+    returncode = 1
+
+    try:
+        send({"id": 1, "method": "initialize",
+              "params": {"clientInfo": {"name": "Codex Desktop", "version": "0.2.0"}}})
+        send({"method": "initialized"})
+        if thread_id:
+            params = {"threadId": thread_id, "cwd": str(cwd),
+                      "approvalPolicy": "never", "sandbox": sandbox}
+            if model:
+                params["model"] = model
+            send({"id": 2, "method": "thread/resume", "params": params})
+        else:
+            params = {"cwd": str(cwd), "approvalPolicy": "never",
+                      "sandbox": sandbox, "ephemeral": False,
+                      "developerInstructions": GUARD_PROMPT}
+            if model:
+                params["model"] = model
+            send({"id": 2, "method": "thread/start", "params": params})
+
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                error_msg = "timed out after %ds" % timeout
+                break
+            try:
+                msg = msg_queue.get(timeout=min(1.0, remaining))
+            except queue.Empty:
+                continue
+            if msg is None:
+                if error_msg is None:
+                    error_msg = "app-server closed unexpectedly"
+                break
+            msg_id = msg.get("id")
+            method = msg.get("method")
+            if msg_id == 2:
+                if "error" in msg:
+                    error_msg = str(msg["error"].get("message") or "thread start/resume failed")
+                    break
+                active_tid = msg["result"]["thread"]["id"]
+                turn_params = {
+                    "threadId": active_tid,
+                    "input": [{"type": "text", "text": prompt_text}],
+                    "outputSchema": RESULT_SCHEMA,
+                }
+                if model:
+                    turn_params["model"] = model
+                send({"id": 3, "method": "turn/start", "params": turn_params})
+            elif msg_id == 3 and "error" in msg:
+                error_msg = str(msg["error"].get("message") or "turn/start failed")
+                break
+            elif method == "item/agentMessage/delta":
+                delta = (msg.get("params") or {}).get("delta", "")
+                if delta:
+                    deltas.append(delta)
+            elif method == "turn/completed":
+                turn = (msg.get("params") or {}).get("turn") or {}
+                if turn.get("error"):
+                    err_obj = turn["error"]
+                    error_msg = str(err_obj.get("message") if isinstance(err_obj, dict) else err_obj)
+                    break
+                items = turn.get("items") or []
+                answers = [it.get("text", "").strip() for it in items
+                           if it.get("type") == "agentMessage" and it.get("phase") == "final_answer"]
+                if not answers:
+                    answers = [it.get("text", "").strip() for it in items
+                               if it.get("type") == "agentMessage" and it.get("text")]
+                final_text = answers[-1] if answers else "".join(deltas).strip()
+                returncode = 0 if turn.get("status") == "completed" else 1
+                if returncode and not error_msg:
+                    error_msg = "turn status: " + str(turn.get("status"))
+                break
+            elif method == "error":
+                err_obj = msg.get("params") or {}
+                error_msg = str(err_obj.get("message") or "app-server error")
+                break
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        thread.join(timeout=2)
+        stderr_bytes = proc.stderr.read() if proc.stderr else b""
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
+
+    if final_text:
+        result_path.write_text(final_text + "\n", encoding="utf8")
+    elapsed = round(time.time() - start, 2)
+    if returncode and not error_msg:
+        error_msg = classify_error(stderr_bytes)
+    return returncode, elapsed, active_tid, error_msg
 
 
 def runs_root(args):
@@ -266,29 +412,39 @@ def execute_run(args, mode):
     result_path = run_dir / "result-r1.json"
     events_path = run_dir / "events-r1.jsonl"
     sandbox = "workspace-write" if mode == "write" else "read-only"
-    command = [exe, "-a", "never", "exec", "-s", sandbox, "-C", str(target),
-               "--json", "--output-schema", str(schema_path), "-o", str(result_path)]
-    if mode == "read-only":
-        command.append("--ephemeral")
-    if args.model:
-        command.extend(["-m", args.model])
-    command.append("-")
+    headless = bool(getattr(args, "headless", False)) or os.environ.get("A2C_ENGINE") == "cli"
+    engine = "cli" if headless else "desktop"
 
-    returncode, elapsed, stderr_bytes = invoke_codex(
-        command, target, GUARD_PROMPT + task_text, events_path, args.timeout)
-    thread_id = extract_thread_id(events_path)
+    if engine == "desktop":
+        prompt = "[a2c:%s] %s" % (run_id, task_text)
+        returncode, elapsed, thread_id, error_msg = invoke_appserver(
+            exe, target, sandbox, prompt, result_path, events_path,
+            args.timeout, model=args.model,
+        )
+    else:
+        command = [exe, "-a", "never", "exec", "-s", sandbox, "-C", str(target),
+                   "--json", "--output-schema", str(schema_path), "-o", str(result_path)]
+        if mode == "read-only":
+            command.append("--ephemeral")
+        if args.model:
+            command.extend(["-m", args.model])
+        command.append("-")
+        returncode, elapsed, stderr_bytes = invoke_codex_cli(
+            command, target, GUARD_PROMPT + "\n\n" + task_text, events_path, args.timeout)
+        thread_id = extract_thread_id(events_path)
+        error_msg = classify_error(stderr_bytes) if returncode else None
+
     result = load_result(result_path)
     changes = capture_changes(target, state["head"], run_dir, 1) if mode == "write" else None
 
     round_info = dict(
         round=1, exit_code=returncode, elapsed_seconds=elapsed,
         result_file=str(result_path), events_file=str(events_path),
-        changes=changes,
-        error=classify_error(stderr_bytes) if returncode else None,
+        changes=changes, error=error_msg,
         status=result.get("status") if isinstance(result, dict) else "no_result",
     )
     meta = dict(
-        run_id=run_id, repo=str(root), mode=mode, branch=branch,
+        run_id=run_id, repo=str(root), mode=mode, engine=engine, branch=branch,
         worktree=str(worktree) if worktree else None,
         base=state, max_rounds=args.max_rounds, thread_id=thread_id,
         model=args.model, codex_exe=exe,
@@ -296,7 +452,7 @@ def execute_run(args, mode):
         rounds=[round_info],
     )
     write_json(run_dir / "meta.json", meta)
-    print(json.dumps(dict(run_id=run_id, run_dir=str(run_dir), branch=branch,
+    print(json.dumps(dict(run_id=run_id, run_dir=str(run_dir), engine=engine, branch=branch,
                           worktree=meta["worktree"], thread_id=thread_id,
                           exit_code=returncode, elapsed_seconds=elapsed,
                           status=round_info["status"], error=round_info["error"],
@@ -320,22 +476,31 @@ def cmd_fix(args):
     result_path = run_dir / ("result-r%d.json" % next_round)
     events_path = run_dir / ("events-r%d.jsonl" % next_round)
     exe = find_codex(args.codex or meta.get("codex_exe"))
-    command = [exe, "-a", "never", "exec", "resume", meta["thread_id"],
-               "--json", "--output-schema", str(schema_path), "-o", str(result_path)]
-    if args.model or meta.get("model"):
-        command.extend(["-m", args.model or meta.get("model")])
-    command.append("-")
-
     target = Path(meta["worktree"])
-    returncode, elapsed, stderr_bytes = invoke_codex(
-        command, target, prompt_text, events_path, args.timeout)
+    model = args.model or meta.get("model")
+    headless = bool(getattr(args, "headless", False)) or meta.get("engine") == "cli"
+
+    if not headless:
+        returncode, elapsed, _, error_msg = invoke_appserver(
+            exe, target, "workspace-write", prompt_text, result_path, events_path,
+            args.timeout, model=model, thread_id=meta["thread_id"],
+        )
+    else:
+        command = [exe, "-a", "never", "exec", "resume", meta["thread_id"],
+                   "--json", "--output-schema", str(schema_path), "-o", str(result_path)]
+        if model:
+            command.extend(["-m", model])
+        command.append("-")
+        returncode, elapsed, stderr_bytes = invoke_codex_cli(
+            command, target, prompt_text, events_path, args.timeout)
+        error_msg = classify_error(stderr_bytes) if returncode else None
+
     result = load_result(result_path)
     changes = capture_changes(target, meta["base"]["head"], run_dir, next_round)
     round_info = dict(
         round=next_round, exit_code=returncode, elapsed_seconds=elapsed,
         result_file=str(result_path), events_file=str(events_path),
-        changes=changes,
-        error=classify_error(stderr_bytes) if returncode else None,
+        changes=changes, error=error_msg,
         status=result.get("status") if isinstance(result, dict) else "no_result",
     )
     meta["rounds"].append(round_info)
@@ -361,6 +526,7 @@ def cmd_list(args):
                 continue
             last = meta["rounds"][-1] if meta.get("rounds") else {}
             items.append(dict(run_id=meta["run_id"], mode=meta["mode"],
+                              engine=meta.get("engine", "cli"),
                               repo=meta["repo"], branch=meta.get("branch"),
                               rounds=len(meta.get("rounds", [])),
                               status=last.get("status"), utc=meta.get("utc")))
@@ -426,8 +592,8 @@ def main():
     p_doc.set_defaults(func=cmd_doctor)
 
     for name, mode, help_text in (
-        ("run", "write", "run Codex in an isolated Git worktree"),
-        ("ask", "read-only", "run a read-only ephemeral Codex check"),
+        ("run", "write", "run Codex in an isolated Git worktree (visible in Codex Desktop by default)"),
+        ("ask", "read-only", "run a read-only Codex check (visible in Codex Desktop by default)"),
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("repo", type=Path)
@@ -436,6 +602,7 @@ def main():
         p.add_argument("--model")
         p.add_argument("--timeout", type=int, default=600)
         p.add_argument("--max-rounds", type=int, choices=[1, 2, 3], default=2)
+        p.add_argument("--headless", action="store_true", help="use silent codex exec instead of Desktop-visible app-server")
         p.set_defaults(func=lambda a, m=mode: execute_run(a, m))
 
     p_fix = sub.add_parser("fix", help="resume the Codex session in the same worktree for a follow-up fix")
@@ -443,6 +610,7 @@ def main():
     p_fix.add_argument("task", help="fix instruction text or path to UTF-8 file")
     p_fix.add_argument("--model")
     p_fix.add_argument("--timeout", type=int, default=600)
+    p_fix.add_argument("--headless", action="store_true", help="force codex exec resume")
     p_fix.set_defaults(func=cmd_fix)
 
     p_list = sub.add_parser("list", help="list recent runs")
@@ -453,7 +621,7 @@ def main():
     p_stat.add_argument("run_id", nargs="?")
     p_stat.set_defaults(func=cmd_status)
 
-    p_diff = sub.add_parser("diff", help="show patch and untracked files of a run")
+    p_diff = sub.add_parser("diff", help="show patch and changed files of a run")
     p_diff.add_argument("run_id")
     p_diff.set_defaults(func=cmd_diff)
 
