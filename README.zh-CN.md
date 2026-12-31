@@ -158,8 +158,8 @@ python install.py --uninstall                   # 卸载插件
 | 工具 | 参数 | 作用 |
 | --- | --- | --- |
 | `codex_doctor` | — | 报告 Python、Git、Codex CLI 的版本和 Codex 登录状态 |
-| `codex_ask` | `repo`、`task`、`model?`、`timeout?` | 只读、不留会话的 Codex 调用，不写任何文件 |
-| `codex_run` | `repo`、`task`、`max_rounds?`、`model?`、`timeout?` | 新建工作树和 `a2c/<run_id>` 分支并运行 Codex，返回回执和补丁摘要 |
+| `codex_ask` | `repo`、`task`、`title?`、`model?`、`timeout?`、`headless?` | 只读 Codex 检查（默认在 Codex 客户端可见），不写任何文件 |
+| `codex_run` | `repo`、`task`、`title?`、`max_rounds?`、`model?`、`timeout?`、`headless?` | 新建工作树和 `a2c/<run_id>` 分支并运行 Codex，返回回执和补丁摘要 |
 | `codex_fix` | `run_id`、`task`、`model?`、`timeout?` | 在同一工作树里接着同一会话再做一轮 |
 | `codex_status` | `run_id?` | 查看某次运行的元数据和最新回执，不传参数则列出最近的运行 |
 | `codex_diff` | `run_id` | 列出改动的文件，并返回相对于基线提交的完整补丁 |

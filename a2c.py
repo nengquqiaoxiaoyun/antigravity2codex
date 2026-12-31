@@ -113,6 +113,18 @@ def read_task(target):
     return text
 
 
+def derive_title(task_text, fallback):
+    # 从任务首行提炼简短可读标题，避免客户端只显示时间戳编号
+    for line in task_text.splitlines():
+        clean = re.sub(r"^\s*(?:#+\s*|[-*]\s*|(?:goal|task|目标|任务)\s*[:：]\s*)+", "", line, flags=re.I)
+        clean = re.sub(r"\s+", " ", clean).strip(" .,:;：，。；")
+        if clean:
+            first = re.split(r"[。！？!?]|\.\s+", clean, maxsplit=1)[0].strip()
+            text = first or clean
+            return text[:47] + "…" if len(text) > 48 else text
+    return fallback
+
+
 def write_json(path, payload):
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
 
@@ -188,7 +200,7 @@ def invoke_codex_cli(command, cwd, prompt_text, events_path, timeout):
 
 
 def invoke_appserver(exe, cwd, sandbox, prompt_text, result_path, events_path, timeout,
-                     model=None, thread_id=None):
+                     model=None, thread_id=None, title=None):
     # 使用 app-server 创建或续跑 Codex Desktop 可见线程，并强制 JSON Schema 回执
     start = time.time()
     proc = subprocess.Popen(
@@ -228,6 +240,9 @@ def invoke_appserver(exe, cwd, sandbox, prompt_text, result_path, events_path, t
     final_text = None
     error_msg = None
     returncode = 1
+    named = False
+    completed = False
+    name_deadline = None
 
     try:
         send({"id": 1, "method": "initialize",
@@ -248,16 +263,17 @@ def invoke_appserver(exe, cwd, sandbox, prompt_text, result_path, events_path, t
             send({"id": 2, "method": "thread/start", "params": params})
 
         while True:
-            remaining = deadline - time.time()
+            remaining = (name_deadline - time.time()) if completed else (deadline - time.time())
             if remaining <= 0:
-                error_msg = "timed out after %ds" % timeout
+                if not completed:
+                    error_msg = "timed out after %ds" % timeout
                 break
             try:
                 msg = msg_queue.get(timeout=min(1.0, remaining))
             except queue.Empty:
                 continue
             if msg is None:
-                if error_msg is None:
+                if not completed and error_msg is None:
                     error_msg = "app-server closed unexpectedly"
                 break
             msg_id = msg.get("id")
@@ -275,9 +291,17 @@ def invoke_appserver(exe, cwd, sandbox, prompt_text, result_path, events_path, t
                 if model:
                     turn_params["model"] = model
                 send({"id": 3, "method": "turn/start", "params": turn_params})
-            elif msg_id == 3 and "error" in msg:
-                error_msg = str(msg["error"].get("message") or "turn/start failed")
-                break
+            elif msg_id == 3:
+                if "error" in msg:
+                    error_msg = str(msg["error"].get("message") or "turn/start failed")
+                    break
+                if title and active_tid and not named:
+                    send({"id": 4, "method": "thread/name/set",
+                          "params": {"threadId": active_tid, "name": title}})
+            elif msg_id == 4:
+                named = "error" not in msg
+                if completed:
+                    break
             elif method == "item/agentMessage/delta":
                 delta = (msg.get("params") or {}).get("delta", "")
                 if delta:
@@ -298,6 +322,12 @@ def invoke_appserver(exe, cwd, sandbox, prompt_text, result_path, events_path, t
                 returncode = 0 if turn.get("status") == "completed" else 1
                 if returncode and not error_msg:
                     error_msg = "turn status: " + str(turn.get("status"))
+                completed = True
+                if title and active_tid and not named:
+                    send({"id": 4, "method": "thread/name/set",
+                          "params": {"threadId": active_tid, "name": title}})
+                    name_deadline = time.time() + 3.0
+                    continue
                 break
             elif method == "error":
                 err_obj = msg.get("params") or {}
@@ -414,12 +444,12 @@ def execute_run(args, mode):
     sandbox = "workspace-write" if mode == "write" else "read-only"
     headless = bool(getattr(args, "headless", False)) or os.environ.get("A2C_ENGINE") == "cli"
     engine = "cli" if headless else "desktop"
+    title = (getattr(args, "title", None) or "").strip() or derive_title(task_text, root.name)
 
     if engine == "desktop":
-        prompt = "[a2c:%s] %s" % (run_id, task_text)
         returncode, elapsed, thread_id, error_msg = invoke_appserver(
-            exe, target, sandbox, prompt, result_path, events_path,
-            args.timeout, model=args.model,
+            exe, target, sandbox, task_text, result_path, events_path,
+            args.timeout, model=args.model, title=title,
         )
     else:
         command = [exe, "-a", "never", "exec", "-s", sandbox, "-C", str(target),
@@ -444,7 +474,7 @@ def execute_run(args, mode):
         status=result.get("status") if isinstance(result, dict) else "no_result",
     )
     meta = dict(
-        run_id=run_id, repo=str(root), mode=mode, engine=engine, branch=branch,
+        run_id=run_id, title=title, repo=str(root), mode=mode, engine=engine, branch=branch,
         worktree=str(worktree) if worktree else None,
         base=state, max_rounds=args.max_rounds, thread_id=thread_id,
         model=args.model, codex_exe=exe,
@@ -452,7 +482,7 @@ def execute_run(args, mode):
         rounds=[round_info],
     )
     write_json(run_dir / "meta.json", meta)
-    print(json.dumps(dict(run_id=run_id, run_dir=str(run_dir), engine=engine, branch=branch,
+    print(json.dumps(dict(run_id=run_id, title=title, run_dir=str(run_dir), engine=engine, branch=branch,
                           worktree=meta["worktree"], thread_id=thread_id,
                           exit_code=returncode, elapsed_seconds=elapsed,
                           status=round_info["status"], error=round_info["error"],
@@ -525,7 +555,7 @@ def cmd_list(args):
             except ValueError:
                 continue
             last = meta["rounds"][-1] if meta.get("rounds") else {}
-            items.append(dict(run_id=meta["run_id"], mode=meta["mode"],
+            items.append(dict(run_id=meta["run_id"], title=meta.get("title"), mode=meta["mode"],
                               engine=meta.get("engine", "cli"),
                               repo=meta["repo"], branch=meta.get("branch"),
                               rounds=len(meta.get("rounds", [])),
@@ -598,6 +628,7 @@ def main():
         p = sub.add_parser(name, help=help_text)
         p.add_argument("repo", type=Path)
         p.add_argument("task", help="task text or path to UTF-8 task file")
+        p.add_argument("--title", help="human-readable task title shown in Codex Desktop (auto-derived if omitted)")
         p.add_argument("--run-id")
         p.add_argument("--model")
         p.add_argument("--timeout", type=int, default=600)

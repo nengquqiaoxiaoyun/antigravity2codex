@@ -158,8 +158,8 @@ Talk to Antigravity normally. The bundled skill teaches it when and how to use t
 | Tool | Parameters | Description |
 | --- | --- | --- |
 | `codex_doctor` | — | Reports the Python, Git and Codex CLI versions and the Codex login state |
-| `codex_ask` | `repo`, `task`, `model?`, `timeout?` | Read-only, ephemeral Codex run. Nothing is written |
-| `codex_run` | `repo`, `task`, `max_rounds?`, `model?`, `timeout?` | Creates the worktree and branch `a2c/<run_id>`, runs Codex, returns the result and a diff summary |
+| `codex_ask` | `repo`, `task`, `title?`, `model?`, `timeout?`, `headless?` | Read-only Codex check (visible in Codex Desktop by default). Nothing is written |
+| `codex_run` | `repo`, `task`, `title?`, `max_rounds?`, `model?`, `timeout?`, `headless?` | Creates the worktree and branch `a2c/<run_id>`, runs Codex, returns the result and a diff summary |
 | `codex_fix` | `run_id`, `task`, `model?`, `timeout?` | Resumes the same session in the same worktree for another round |
 | `codex_status` | `run_id?` | Metadata and last result for one run, or the recent runs |
 | `codex_diff` | `run_id` | Changed files and the full patch against the base commit |

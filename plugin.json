@@ -1,7 +1,7 @@
 {
   "name": "antigravity2codex",
   "displayName": "Antigravity 2 Codex",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Antigravity plans and reviews; local Codex executes in an isolated Git worktree and appears automatically in Codex Desktop. Bundles an MCP server (7 tools) and a workflow skill.",
   "author": {
     "name": "sweetpotato",

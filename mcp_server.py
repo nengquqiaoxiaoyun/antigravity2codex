@@ -43,6 +43,7 @@ TOOLS = [
             "properties": {
                 "repo": {"type": "string", "description": "Absolute path to the target Git repository root."},
                 "task": {"type": "string", "description": "Clear instruction text or path to a UTF-8 task file."},
+                "title": {"type": "string", "description": "Short descriptive title shown in Codex Desktop in the user's language (auto-derived from task if omitted)."},
                 "model": {"type": "string", "description": "Optional Codex model override."},
                 "timeout": {"type": "integer", "minimum": 30, "maximum": 1800},
                 "headless": {"type": "boolean", "description": "Set true to use silent codex exec instead of a Desktop-visible thread."},
@@ -59,6 +60,7 @@ TOOLS = [
             "properties": {
                 "repo": {"type": "string", "description": "Absolute path to the target Git repository root."},
                 "task": {"type": "string", "description": "Task spec with goal, allowed/forbidden files, positive/negative cases, and checks to run."},
+                "title": {"type": "string", "description": "Short descriptive title shown in Codex Desktop in the user's language (auto-derived from task if omitted)."},
                 "max_rounds": {"type": "integer", "enum": [1, 2, 3], "description": "Max execution rounds including follow-up fixes (default 2)."},
                 "model": {"type": "string", "description": "Optional Codex model override."},
                 "timeout": {"type": "integer", "minimum": 30, "maximum": 1800},
@@ -159,6 +161,8 @@ def call_tool(name, arguments):
         cmd = ["ask" if name == "codex_ask" else "run", repo, task_arg(task), "--timeout", str(timeout)]
         if name == "codex_run" and args.get("max_rounds") is not None:
             cmd.extend(["--max-rounds", str(int(args["max_rounds"]))])
+        if args.get("title"):
+            cmd.extend(["--title", str(args["title"]).strip()])
         if args.get("model"):
             cmd.extend(["--model", str(args["model"])])
         if args.get("headless") is True:
@@ -170,6 +174,8 @@ def call_tool(name, arguments):
         if not run_id or not task:
             return "Missing required parameters: run_id and task", True
         cmd = ["fix", run_id, task_arg(task), "--timeout", str(timeout)]
+        if args.get("title"):
+            cmd.extend(["--title", str(args["title"]).strip()])
         if args.get("model"):
             cmd.extend(["--model", str(args["model"])])
         if args.get("headless") is True:
@@ -217,7 +223,7 @@ def handle(msg):
             "result": {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "antigravity2codex", "version": "0.2.0"},
+                "serverInfo": {"name": "antigravity2codex", "version": "0.2.1"},
             },
         })
         return
